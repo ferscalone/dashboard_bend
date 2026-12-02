@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clearStoredHost, defaultHost, resolveHost, setStoredHost } from "./config";
+import { INSTALLATION } from "./config";
+import { useStandAccess } from "./hooks/useStandAccess";
 import { useStand, type LogEntry } from "./hooks/useStand";
 import { useTheme } from "./hooks/useTheme";
 import { useCoordinator } from "./coord/useCoordinator";
@@ -18,31 +19,21 @@ import { EventLog } from "./components/EventLog";
 
 export default function App() {
   const { theme, toggle } = useTheme();
-  const [host, setHost] = useState<string>(() => resolveHost());
+  const host = INSTALLATION;
+  const access = useStandAccess();
   const [archiveOpen, setArchiveOpen] = useState(false);
 
   // Канал управления + серверный журнал. Записи общего журнала (кто что сделал)
   // попадают в экранный журнал через noteRef - useStand создаётся ниже.
   const noteRef = useRef<(kind: LogEntry["kind"], text: string) => void>(() => {});
-  const coord = useCoordinator(host, (kind, text) => noteRef.current(kind, text));
-  const { status, telemetry, history, log, send, sendConfig, note } = useStand(host, coord.observer);
+  const coord = useCoordinator(host, (kind, text) => noteRef.current(kind, text), access.login, access.coordinator);
+  const { status, telemetry, history, log, send, sendConfig, note } = useStand(host);
   noteRef.current = note;
-
-  const applyHost = useCallback((next: string) => {
-    const h = next.trim();
-    if (!h) return;
-    setStoredHost(h);
-    setHost(h);
-  }, []);
-
-  const resetHost = useCallback(() => {
-    clearStoredHost();
-    setHost(defaultHost());
-  }, []);
 
   // Связь этой панели со стендом - в серверный журнал (диагностика «у кого не
   // подключалось»).
-  const { reportConn, reportCmd, reportConfig, gate } = coord;
+  const { reportConn, reportCmd, reportConfig } = coord;
+  const gate = access.canWrite ? coord.gate : { ...coord.gate, allowed: false, reason: "Нет разрешения на управление" };
   const wasConnected = useRef(false);
   useEffect(() => {
     const connected = status === "connected";
@@ -56,16 +47,17 @@ export default function App() {
   // действие пишется в серверный журнал и продлевает владение.
   const guardedSend = useCallback(
     (cmd: Command) => {
-      if (!gate.allowed) return;
+      if (!gate.allowed || !access.canCommand(cmd)) return;
+      if (cmd !== "stop" && !window.confirm("Отправить команду «" + cmd + "»?")) return;
       send(cmd);
       reportCmd(`команда ${cmd.toUpperCase()}`);
     },
-    [gate.allowed, send, reportCmd],
+    [gate.allowed, access.canCommand, send, reportCmd],
   );
 
   const guardedConfig = useCallback(
     async (cycles: number, dwellMs: number, speedUs: number, amplitudeDeg: number) => {
-      if (!gate.allowed) return null;
+      if (!gate.allowed || !access.has("parameters") || !window.confirm("Применить параметры стенда?")) return null;
       const res = await sendConfig(cycles, dwellMs, speedUs, amplitudeDeg);
       const a = res?.applied;
       reportConfig(
@@ -76,7 +68,7 @@ export default function App() {
       );
       return res;
     },
-    [gate.allowed, sendConfig, reportConfig],
+    [gate.allowed, access.has, sendConfig, reportConfig],
   );
 
   const state = telemetry?.state ?? null;
@@ -84,17 +76,14 @@ export default function App() {
   return (
     <div className="app">
       <Header
-        host={host}
         status={status}
         theme={theme}
-        onApplyHost={applyHost}
-        onResetHost={resetHost}
         onToggleTheme={toggle}
       />
 
       <div className="grid">
         {/* Ряд 0: канал управления - кто управляет стендом */}
-        <LockBar coord={coord} />
+        {access.canWrite && <LockBar coord={coord} />}
 
         {/* Ряд 1: статус, прогресс циклов, угол */}
         <StatusCard telemetry={telemetry} />

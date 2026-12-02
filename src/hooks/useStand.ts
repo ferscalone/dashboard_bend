@@ -204,7 +204,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     }
     manualClose.current = false;
 
-    const url = wsUrl(host);
+    const url = wsUrl();
     const attempt = ++attemptRef.current;
     setStatus("reconnecting");
 
@@ -286,7 +286,10 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     };
 
     ws.onclose = () => {
-      wsRef.current = null;
+      // Обнулять только СВОЙ сокет: закрытие старого не должно затирать ссылку на
+      // уже созданный новый (иначе следующий connect() его не закроет и живут два
+      // сокета - каждое событие приходит дважды).
+      if (wsRef.current === ws) wsRef.current = null;
       if (openedAt && !gotFrame && Date.now() - openedAt < INSTANT_CLOSE_MS) {
         pushLog(
           "error",
@@ -318,8 +321,12 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
         connectTimeout.current = null;
       }
       if (wsRef.current) {
+        const old = wsRef.current;
+        // Снять обработчики до закрытия: асинхронный onclose старого сокета не
+        // должен запускать переподключение после смены хоста / размонтирования.
+        old.onopen = old.onclose = old.onmessage = old.onerror = null;
         try {
-          wsRef.current.close();
+          old.close();
         } catch {
           // игнорируется
         }
@@ -331,15 +338,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
 
   const send = useCallback(
     (cmd: Command) => {
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(cmd);
-        pushLog("cmd", `→ отправлено "${cmd}"`);
-        return;
-      }
-      // WS недоступен - откат на REST по мере возможности.
-      pushLog("cmd", `WS закрыт, пробую REST: ${cmd}`);
-      fetch(`${httpBase(host)}/v1/command?cmd=${cmd}`, { method: "POST" })
+      fetch(`${httpBase()}/v1/command?cmd=${cmd}`, { method: "POST" })
         .then(async (r) => {
           let detail = "";
           try {
@@ -365,7 +364,7 @@ export function useStand(host: string, observer?: StandObserver): UseStand {
     ): Promise<ConfigApplyResponse | null> => {
       try {
         const r = await fetch(
-          `${httpBase(host)}/v1/config?cycles=${cycles}&dwell_ms=${dwellMs}&speed_us=${speedUs}&amplitude_deg=${amplitudeDeg}`,
+          `${httpBase()}/v1/config?cycles=${cycles}&dwell_ms=${dwellMs}&speed_us=${speedUs}&amplitude_deg=${amplitudeDeg}`,
           { method: "POST" },
         );
         let body: ConfigApplyResponse | null = null;
